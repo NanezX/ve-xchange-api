@@ -39,6 +39,17 @@ func TestNextBusinessDate(t *testing.T) {
 			now:  time.Date(2026, 7, 14, 17, 0, 0, 0, loc),
 			want: time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC),
 		},
+		{
+			name: "thursday skips friday holiday → monday",
+			now:  time.Date(2026, 7, 23, 17, 0, 0, 0, loc),
+			want: time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name: "dec 24 skips christmas+weekend → monday 28",
+			now:  time.Date(2026, 12, 24, 17, 0, 0, 0, loc),
+			// Dec 25 is Christmas (holiday) + Dec 26-27 weekend → Dec 28 (Mon)
+			want: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC),
+		},
 	}
 
 	for _, tt := range tests {

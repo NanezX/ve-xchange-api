@@ -27,9 +27,31 @@ func ValidateBCVPublication(response rates.PriceResponse, now time.Time, loc *ti
 	return nil
 }
 
+// staticHolidays are Venezuelan banking holidays that fall on the same day every
+// year. Easter-dependent holidays (Carnival, Holy Week) are not included and
+// can be added at a later stage via an external mechanism.
+var staticHolidays = map[string]struct{}{
+	"01-01": {}, // Año Nuevo
+	"05-01": {}, // Día del Trabajador
+	"06-24": {}, // Batalla de Carabobo
+	"07-05": {}, // Firma del Acta de Independencia
+	"07-24": {}, // Natalicio de Simón Bolívar
+	"10-12": {}, // Día de la Resistencia Indígena
+	"12-25": {}, // Navidad
+}
+
+func isBankingHoliday(d time.Time) bool {
+	_, ok := staticHolidays[d.Format("01-02")]
+	return ok
+}
+
+func isWeekend(d time.Time) bool {
+	return d.Weekday() == time.Saturday || d.Weekday() == time.Sunday
+}
+
 func nextBusinessDate(now time.Time, loc *time.Location) time.Time {
 	date := now.In(loc).AddDate(0, 0, 1)
-	for date.Weekday() == time.Saturday || date.Weekday() == time.Sunday {
+	for isWeekend(date) || isBankingHoliday(date) {
 		date = date.AddDate(0, 0, 1)
 	}
 	return time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
