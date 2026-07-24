@@ -6,7 +6,7 @@ Endpoint para agregar/eliminar feriados bancarios sin redeploy. Útil para fecha
 
 ### `GET /admin/holidays`
 
-Devuelve la lista de todos los feriados activos (fijos + agregados dinámicamente).
+Devuelve la lista de todos los feriados activos (12 fijos + agregados dinámicamente).
 
 ```json
 ["01-01", "05-01", "06-24", "07-05", "07-24", "10-12", "12-25"]

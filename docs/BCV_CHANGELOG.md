@@ -18,7 +18,7 @@ Reemplazar `ve.dolarapi.com` como fuente de USD/EUR por scraping directo del BCV
 - Se agregó `BusinessWindow` (ventana horaria con reintentos) al worker.
 - `validateBCVPublication` y `nextBusinessDate` se movieron de `main.go` a `internal/provider/bcv.go` para ser testeables.
 - `NewBCVProvider` configura TLS `InsecureSkipVerify` porque el servidor del BCV envía una cadena de certificados incompleta. El cliente de Binance no se ve afectado.
-- `nextBusinessDate` ahora salta feriados bancarios venezolanos fijos (07-24, 12-25, etc.) además de fines de semana. Año-agnóstico — la misma lista sirve para cualquier año.
+- `nextBusinessDate` ahora salta feriados bancarios venezolanos fijos (12 en total, según lista SUDEBAN) además de fines de semana. Año-agnóstico — la misma lista sirve para cualquier año.
 - Se actualizó `api/openapi.yaml` con respuestas 503.
 - Se eliminó `cmd/server/main_test.go` (tests duplicados).
 
