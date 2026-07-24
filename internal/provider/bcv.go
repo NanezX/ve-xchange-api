@@ -32,12 +32,17 @@ func ValidateBCVPublication(response rates.PriceResponse, now time.Time, loc *ti
 // can be added at a later stage via an external mechanism.
 var staticHolidays = map[string]struct{}{
 	"01-01": {}, // Año Nuevo
+	"03-19": {}, // San José (Bancario)
 	"05-01": {}, // Día del Trabajador
 	"06-24": {}, // Batalla de Carabobo
+	"06-29": {}, // San Pedro y San Pablo (Bancario)
 	"07-05": {}, // Firma del Acta de Independencia
 	"07-24": {}, // Natalicio de Simón Bolívar
+	"10-26": {}, // San José Gregorio Hernández (Bancario)
 	"10-12": {}, // Día de la Resistencia Indígena
+	"12-24": {}, // Nochebuena
 	"12-25": {}, // Navidad
+	"12-31": {}, // Fin de Año
 }
 
 func isBankingHoliday(d time.Time) bool {
