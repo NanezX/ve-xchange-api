@@ -37,9 +37,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+	client := provider.NewHTTPClient()
 
 	appState := state.NewState()
 
