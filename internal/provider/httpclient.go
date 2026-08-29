@@ -40,7 +40,7 @@ var publicResolver = &net.Resolver{
 // so DNS is resolved once per connection instead of once per request.
 func NewHTTPClient() *http.Client {
 	dialer := &net.Dialer{
-		Timeout:  10 * time.Second,
+		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 		Resolver:  publicResolver,
 	}
