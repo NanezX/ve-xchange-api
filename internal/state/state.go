@@ -13,8 +13,8 @@ const (
 	KeyUsdBcv          = "USD_BCV"
 	KeyEurBcv          = "EUR_BCV"
 	KeyUsdtBinance     = "USDT"
-	KeyUsdtBinanceBuy  = "USDT_BINANCE_SELL"
-	KeyUsdtBinanceSell = "USDT_BINANCE_BUY"
+	KeyUsdtBinanceBuy  = "USDT_BINANCE_BUY"
+	KeyUsdtBinanceSell = "USDT_BINANCE_SELL"
 )
 
 type RateData struct {

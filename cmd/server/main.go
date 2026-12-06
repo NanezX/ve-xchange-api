@@ -149,12 +149,12 @@ func main() {
 					}
 					if v, ok := pr.Values[state.KeyUsdtBinanceBuy]; ok {
 						if err := dbStore.InsertRate(ctx, string(api.UsdtCompra), v, now); err != nil {
-							slog.Warn("failed to persist usdt_venta rate", "error", err)
+							slog.Warn("failed to persist usdt_compra rate", "error", err)
 						}
 					}
 					if v, ok := pr.Values[state.KeyUsdtBinanceSell]; ok {
 						if err := dbStore.InsertRate(ctx, string(api.UsdtVenta), v, now); err != nil {
-							slog.Warn("failed to persist usdt_compra rate", "error", err)
+							slog.Warn("failed to persist usdt_venta rate", "error", err)
 						}
 					}
 				}
