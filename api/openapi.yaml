@@ -264,6 +264,9 @@ components:
       enum:
         - ves
         - usdt
+      x-enum-varnames:
+        - QuoteCurrencyVes
+        - QuoteCurrencyUsdt
     QuoteSide:
       type: object
       required: [best, average, median, sample_size]

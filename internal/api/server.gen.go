@@ -16,25 +16,25 @@ import (
 
 // Defines values for Currency.
 const (
-	CurrencyEurBcv     Currency = "eur_bcv"
-	CurrencyUsdBcv     Currency = "usd_bcv"
-	CurrencyUsdt       Currency = "usdt"
-	CurrencyUsdtCompra Currency = "usdt_compra"
-	CurrencyUsdtVenta  Currency = "usdt_venta"
+	EurBcv     Currency = "eur_bcv"
+	UsdBcv     Currency = "usd_bcv"
+	Usdt       Currency = "usdt"
+	UsdtCompra Currency = "usdt_compra"
+	UsdtVenta  Currency = "usdt_venta"
 )
 
 // Valid indicates whether the value is a known member of the Currency enum.
 func (e Currency) Valid() bool {
 	switch e {
-	case CurrencyEurBcv:
+	case EurBcv:
 		return true
-	case CurrencyUsdBcv:
+	case UsdBcv:
 		return true
-	case CurrencyUsdt:
+	case Usdt:
 		return true
-	case CurrencyUsdtCompra:
+	case UsdtCompra:
 		return true
-	case CurrencyUsdtVenta:
+	case UsdtVenta:
 		return true
 	default:
 		return false
