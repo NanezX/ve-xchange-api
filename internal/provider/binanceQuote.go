@@ -93,11 +93,11 @@ func (p *BinanceProvider) FetchQuote(ctx context.Context, req QuoteRequest) (Quo
 	defer cancel()
 
 	var (
-		buyAds   []DataP2P
-		sellAds  []DataP2P
-		buyErr   error
-		sellErr  error
-		wg       sync.WaitGroup
+		buyAds  []DataP2P
+		sellAds []DataP2P
+		buyErr  error
+		sellErr error
+		wg      sync.WaitGroup
 	)
 
 	wg.Add(2)

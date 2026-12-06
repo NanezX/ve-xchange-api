@@ -15,11 +15,11 @@ import (
 )
 
 type mockQuoteService struct {
-	res      quote.Result
-	err      error
-	lastIP   string
-	lastIn   quote.Input
-	called   int
+	res    quote.Result
+	err    error
+	lastIP string
+	lastIn quote.Input
+	called int
 }
 
 func (m *mockQuoteService) GetQuote(_ context.Context, clientIP string, in quote.Input) (quote.Result, error) {
