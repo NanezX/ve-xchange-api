@@ -1,12 +1,22 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"math"
+	"net"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nanezx/ve-xchange-api/internal/api"
 	"github.com/nanezx/ve-xchange-api/internal/db"
+	"github.com/nanezx/ve-xchange-api/internal/metrics"
+	"github.com/nanezx/ve-xchange-api/internal/provider"
+	"github.com/nanezx/ve-xchange-api/internal/quote"
 	"github.com/nanezx/ve-xchange-api/internal/state"
 )
 
@@ -17,11 +27,20 @@ import (
 const (
 	stalenessBcv     = 26 * time.Hour
 	stalenessBinance = 15 * time.Minute
+	maxQuoteAmount   = 1_000_000_000
 )
+
+var validPayTypeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// QuoteService provides amount-filtered USDT/VES Binance P2P quotes.
+type QuoteService interface {
+	GetQuote(ctx context.Context, clientIP string, in quote.Input) (quote.Result, error)
+}
 
 type Server struct {
 	appState *state.State
 	store    db.Store
+	quoteSvc QuoteService
 	now      func() time.Time
 }
 
@@ -35,6 +54,12 @@ func NewServer(appState *state.State) Server {
 // historical rate queries.
 func NewServerWithStore(appState *state.State, store db.Store) Server {
 	return Server{appState: appState, store: store, now: time.Now}
+}
+
+// NewServerWithDeps creates a Server with database persistence and an
+// on-demand Binance P2P quote service.
+func NewServerWithDeps(appState *state.State, store db.Store, quoteSvc QuoteService) Server {
+	return Server{appState: appState, store: store, quoteSvc: quoteSvc, now: time.Now}
 }
 
 func (h Server) GetRates(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +234,120 @@ func (h Server) GetRatesCurrencyHistory(w http.ResponseWriter, r *http.Request, 
 		Currency: currency,
 		Entries:  apiEntries,
 	})
+}
+
+func (h Server) GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request, params api.GetRatesUsdtQuoteParams) {
+	if h.quoteSvc == nil {
+		metrics.QuoteRequestsTotal.WithLabelValues("unavailable").Inc()
+		writeJSON(w, http.StatusServiceUnavailable, api.Error{Error: "quote service not configured"})
+		return
+	}
+
+	if !params.Currency.Valid() {
+		metrics.QuoteRequestsTotal.WithLabelValues("invalid").Inc()
+		writeJSON(w, http.StatusBadRequest, api.Error{Error: "invalid currency: expected ves or usdt"})
+		return
+	}
+
+	if math.IsNaN(params.Amount) || math.IsInf(params.Amount, 0) || params.Amount <= 0 || params.Amount > maxQuoteAmount {
+		metrics.QuoteRequestsTotal.WithLabelValues("invalid").Inc()
+		writeJSON(w, http.StatusBadRequest, api.Error{Error: "invalid amount: must be greater than 0 and at most 1000000000"})
+		return
+	}
+
+	var payType string
+	var payTypePtr *string
+	if params.PayType != nil {
+		trimmed := strings.TrimSpace(*params.PayType)
+		if trimmed != "" {
+			if !validPayTypeRe.MatchString(trimmed) {
+				metrics.QuoteRequestsTotal.WithLabelValues("invalid").Inc()
+				writeJSON(w, http.StatusBadRequest, api.Error{Error: "invalid payType: must be 1-40 alphanumeric, '_' or '-' characters"})
+				return
+			}
+			payType = trimmed
+			payTypePtr = &payType
+		}
+	}
+
+	var quoteCurrency provider.QuoteCurrency
+	switch params.Currency {
+	case api.QuoteCurrencyVes:
+		quoteCurrency = provider.QuoteCurrencyVES
+	case api.QuoteCurrencyUsdt:
+		quoteCurrency = provider.QuoteCurrencyUSDT
+	}
+
+	res, err := h.quoteSvc.GetQuote(r.Context(), extractClientIP(r), quote.Input{
+		Amount:   params.Amount,
+		Currency: quoteCurrency,
+		PayType:  payType,
+	})
+	if err != nil {
+		var rlErr *quote.RateLimitError
+		switch {
+		case errors.As(err, &rlErr):
+			retrySeconds := max(int(math.Ceil(rlErr.RetryAfter.Seconds())), 1)
+			w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
+			metrics.QuoteRequestsTotal.WithLabelValues("rate_limited").Inc()
+			writeJSON(w, http.StatusTooManyRequests, api.Error{Error: "rate limit exceeded"})
+		case errors.Is(err, provider.ErrNoMatchingAds):
+			metrics.QuoteRequestsTotal.WithLabelValues("no_ads").Inc()
+			writeJSON(w, http.StatusNotFound, api.Error{Error: "no matching P2P ads found for the given criteria"})
+		case errors.Is(err, quote.ErrReferenceUnavailable):
+			metrics.QuoteRequestsTotal.WithLabelValues("unavailable").Inc()
+			writeJSON(w, http.StatusServiceUnavailable, api.Error{Error: "reference USDT rate unavailable"})
+		default:
+			metrics.QuoteRequestsTotal.WithLabelValues("upstream_error").Inc()
+			writeJSON(w, http.StatusBadGateway, api.Error{Error: "failed to fetch live Binance P2P quote"})
+		}
+		return
+	}
+
+	if res.Cached {
+		metrics.QuoteRequestsTotal.WithLabelValues("cache_hit").Inc()
+	} else {
+		metrics.QuoteRequestsTotal.WithLabelValues("upstream_ok").Inc()
+	}
+
+	writeJSON(w, http.StatusOK, api.UsdtQuote{
+		Amount:    params.Amount,
+		Currency:  params.Currency,
+		PayType:   payTypePtr,
+		Cached:    res.Cached,
+		FetchedAt: res.FetchedAt,
+		Buy: api.QuoteSide{
+			Best:       res.Quote.Buy.Best,
+			Average:    res.Quote.Buy.Average,
+			Median:     res.Quote.Buy.Median,
+			SampleSize: res.Quote.Buy.SampleSize,
+		},
+		Sell: api.QuoteSide{
+			Best:       res.Quote.Sell.Best,
+			Average:    res.Quote.Sell.Average,
+			Median:     res.Quote.Sell.Median,
+			SampleSize: res.Quote.Sell.SampleSize,
+		},
+		Average: api.QuoteAverage{
+			Best:    res.Quote.AvgBest,
+			Average: res.Quote.AvgMean,
+			Median:  res.Quote.AvgMedian,
+			Spread:  res.Quote.Spread,
+		},
+	})
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

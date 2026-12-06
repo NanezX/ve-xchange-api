@@ -38,6 +38,13 @@ var (
 		Help:    "HTTP request duration in seconds.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"method", "path", "status"})
+
+	// QuoteRequestsTotal counts /rates/usdt/quote requests by outcome
+	// (cache_hit, upstream_ok, no_ads, rate_limited, upstream_error, unavailable, invalid).
+	QuoteRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "quote_requests_total",
+		Help: "Total number of USDT amount quote requests by outcome.",
+	}, []string{"outcome"})
 )
 
 // Handler returns the Prometheus metrics HTTP handler for the /metrics endpoint.
