@@ -51,6 +51,13 @@ func TestGetPriceBinanceSuccess(t *testing.T) {
 			var body BodyRequestP2P
 			_ = json.NewDecoder(req.Body).Decode(&body)
 
+			if body.Page != 1 {
+				t.Errorf("Expected page=1, got %d", body.Page)
+			}
+			if body.Rows != binanceP2PRows {
+				t.Errorf("Expected rows=%d, got %d", binanceP2PRows, body.Rows)
+			}
+
 			switch body.TradeType {
 			case "SELL":
 				bytes, _ := json.Marshal(sellData)
@@ -85,20 +92,20 @@ func TestGetPriceBinanceSuccess(t *testing.T) {
 		t.Fatalf("Expected to also use BUY P2P Data, but never called")
 	}
 
-	if callCount != 4 {
-		t.Fatalf("Expected 4 calls (5 SELL + 5 BUY), got %d", callCount)
+	if callCount != 2 {
+		t.Fatalf("Expected 2 calls (1 SELL + 1 BUY page), got %d", callCount)
 	}
 
 	if prices.Values["USDT"] != 525.742 {
 		t.Fatalf("Expected USDT=525.742, got %v", prices.Values["USDT"])
 	}
-	// BUY (sell orders avg): (515 + 525.5 + 513.8 + 545.12 + 543) * 5 / 25 = 528.484
-	if prices.Values["USDT_BINANCE_BUY"] != 528.484 {
-		t.Fatalf("Expected USDT_BINANCE_BUY=528.484, got %v", prices.Values["USDT_BINANCE_BUY"])
+	// BUY (tradeType=BUY, merchants' SELL ads): (505 + 514 + 523 + 532 + 541) / 5 = 523.0
+	if prices.Values["USDT_BINANCE_BUY"] != 523.0 {
+		t.Fatalf("Expected USDT_BINANCE_BUY=523.0, got %v", prices.Values["USDT_BINANCE_BUY"])
 	}
-	// SELL (buy orders avg): (505 + 514 + 523 + 532 + 541) * 5 / 25 = 523.0
-	if prices.Values["USDT_BINANCE_SELL"] != 523.0 {
-		t.Fatalf("Expected USDT_BINANCE_SELL=523.0, got %v", prices.Values["USDT_BINANCE_SELL"])
+	// SELL (tradeType=SELL, merchants' BUY ads): (515 + 525.5 + 513.8 + 545.12 + 543) / 5 = 528.484
+	if prices.Values["USDT_BINANCE_SELL"] != 528.484 {
+		t.Fatalf("Expected USDT_BINANCE_SELL=528.484, got %v", prices.Values["USDT_BINANCE_SELL"])
 	}
 
 }
@@ -180,6 +187,13 @@ func TestGetPriceBinanceNoPricesFound(t *testing.T) {
 			var body BodyRequestP2P
 			_ = json.NewDecoder(req.Body).Decode(&body)
 
+			if body.Page != 1 {
+				t.Errorf("Expected page=1, got %d", body.Page)
+			}
+			if body.Rows != binanceP2PRows {
+				t.Errorf("Expected rows=%d, got %d", binanceP2PRows, body.Rows)
+			}
+
 			switch body.TradeType {
 			case "SELL":
 				bytes, _ := json.Marshal(sellData)
@@ -213,6 +227,13 @@ func TestGetPriceBinanceNoSuccess(t *testing.T) {
 
 			var body BodyRequestP2P
 			_ = json.NewDecoder(req.Body).Decode(&body)
+
+			if body.Page != 1 {
+				t.Errorf("Expected page=1, got %d", body.Page)
+			}
+			if body.Rows != binanceP2PRows {
+				t.Errorf("Expected rows=%d, got %d", binanceP2PRows, body.Rows)
+			}
 
 			switch body.TradeType {
 			case "SELL":

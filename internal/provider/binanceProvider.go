@@ -33,6 +33,8 @@ type TradeType string
 const (
 	TypeBuy  TradeType = "BUY"
 	TypeSell TradeType = "SELL"
+
+	binanceP2PRows = 10
 )
 
 func (t *TradeType) isValid() bool {
@@ -83,7 +85,7 @@ func (p *BinanceProvider) generateBodyP2P(tradeType TradeType, page uint) (BodyR
 		TradeType:     tradeType,
 		PublisherType: "merchant",
 		Page:          page,
-		Rows:          20,
+		Rows:          binanceP2PRows,
 	}, nil
 }
 
@@ -138,31 +140,13 @@ func (p *BinanceProvider) getOrders(tradeType TradeType, page uint) ([]float64, 
 
 }
 
-func (p *BinanceProvider) getAllOrders(tradeType TradeType) ([]float64, error) {
-	collectedPrices := []float64{}
-
-	// FIXME: Use goroutines to improve speed here
-	for page := uint(1); page <= 2; page++ {
-		// Get the basic body for the P2P Asset/Fiat page
-		prices, err := p.getOrders(tradeType, page)
-
-		if err != nil {
-			return nil, err
-		}
-
-		collectedPrices = slices.Concat(collectedPrices, prices)
-	}
-
-	return collectedPrices, nil
-}
-
 func (p *BinanceProvider) GetPrices() (rates.PriceResponse, error) {
-	sellPrices, err := p.getAllOrders(TypeSell)
+	sellPrices, err := p.getOrders(TypeSell, 1)
 	if err != nil {
 		return rates.PriceResponse{}, err
 	}
 
-	buyPrices, err := p.getAllOrders(TypeBuy)
+	buyPrices, err := p.getOrders(TypeBuy, 1)
 	if err != nil {
 		return rates.PriceResponse{}, err
 	}
@@ -187,10 +171,10 @@ func (p *BinanceProvider) GetPrices() (rates.PriceResponse, error) {
 	return rates.PriceResponse{
 		Values: map[string]float64{
 			"USDT": overallAvg,
-			// User wants to SELL: matches with merchants' BUY ADS.
-			"USDT_BINANCE_SELL": buyAvg,
-			// User wants to BUY: matches with merchants' SELL ADS.
-			"USDT_BINANCE_BUY": sellAvg,
+			// User wants to BUY USDT: tradeType="BUY" returns merchants' SELL ads.
+			"USDT_BINANCE_BUY": buyAvg,
+			// User wants to SELL USDT: tradeType="SELL" returns merchants' BUY ads.
+			"USDT_BINANCE_SELL": sellAvg,
 		},
 	}, nil
 
