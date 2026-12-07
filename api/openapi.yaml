@@ -110,6 +110,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /rates/usdt/quote:
+    get:
+      operationId: GetRatesUsdtQuote
+      summary: "Get executable Binance P2P USDT/VES quote for a specific amount"
+      parameters:
+        - name: amount
+          in: query
+          required: true
+          description: "Positive transaction amount in the specified currency (between 0.01 and 1,000,000,000)"
+          schema:
+            type: number
+            format: double
+            minimum: 0.01
+            maximum: 1000000000
+        - name: currency
+          in: query
+          required: true
+          description: "Currency of the requested amount (ves or usdt)"
+          schema:
+            $ref: '#/components/schemas/QuoteCurrency'
+        - name: payType
+          in: query
+          required: false
+          description: "Optional Binance P2P payment method identifier (e.g. PagoMovil, Banesco, Mercantil, BancoDeVenezuela, Provincial, Bancamiga, BankTransfer)"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 40
+            pattern: '^[A-Za-z0-9_-]{1,40}$'
+            example: Banesco
+      responses:
+        '200':
+          description: "Executable Binance P2P quote for the requested amount"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsdtQuote'
+        '400':
+          description: "Invalid query parameters"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: "No matching Binance P2P ads found for the given criteria"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: "Rate limit exceeded; check Retry-After header"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: "Failed to fetch live quote from Binance P2P"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: "Quote service or reference rate unavailable"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   schemas:
@@ -195,3 +268,76 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/HistoryEntry'
+    QuoteCurrency:
+      type: string
+      enum:
+        - ves
+        - usdt
+      x-enum-varnames:
+        - QuoteCurrencyVes
+        - QuoteCurrencyUsdt
+    QuoteSide:
+      type: object
+      required: [best, average, median, sample_size]
+      properties:
+        best:
+          type: number
+          format: double
+          example: 1092.25
+        average:
+          type: number
+          format: double
+          example: 1093.21
+        median:
+          type: number
+          format: double
+          example: 1093.00
+        sample_size:
+          type: integer
+          example: 10
+    QuoteAverage:
+      type: object
+      required: [best, average, median, spread]
+      properties:
+        best:
+          type: number
+          format: double
+          example: 1089.89
+        average:
+          type: number
+          format: double
+          example: 1090.36
+        median:
+          type: number
+          format: double
+          example: 1090.26
+        spread:
+          type: number
+          format: double
+          example: 5.70
+    UsdtQuote:
+      type: object
+      required: [amount, currency, cached, fetched_at, buy, sell, average]
+      properties:
+        amount:
+          type: number
+          format: double
+          example: 100
+        currency:
+          $ref: '#/components/schemas/QuoteCurrency'
+        pay_type:
+          type: string
+          nullable: true
+          example: Banesco
+        cached:
+          type: boolean
+          example: false
+        fetched_at:
+          type: string
+          format: date-time
+        buy:
+          $ref: '#/components/schemas/QuoteSide'
+        sell:
+          $ref: '#/components/schemas/QuoteSide'
+        average:
+          $ref: '#/components/schemas/QuoteAverage'

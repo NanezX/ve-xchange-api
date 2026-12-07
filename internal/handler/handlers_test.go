@@ -24,7 +24,10 @@ func withFixedNow(s *state.State, now time.Time) Server {
 func mountMux(t *testing.T, srv Server) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
-	api.HandlerFromMux(srv, mux)
+	api.HandlerWithOptions(srv, api.StdHTTPServerOptions{
+		BaseRouter:       mux,
+		ErrorHandlerFunc: WriteParamError,
+	})
 	return mux
 }
 

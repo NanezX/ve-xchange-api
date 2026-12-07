@@ -53,14 +53,20 @@ type BodyRequestP2P struct {
 	Page          uint      `json:"page"`
 	Rows          uint      `json:"rows"`
 	PayTypes      []string  `json:"payTypes"`
+	TransAmount   string    `json:"transAmount,omitempty"`
 }
 
 // Advertisement
 type DataAdv struct {
-	TradeType TradeType `json:"tradeType"`
-	Asset     string    `json:"asset"`
-	FiatUnit  string    `json:"fiatUnit"`
-	Price     string    `json:"price"`
+	TradeType                   TradeType `json:"tradeType"`
+	Asset                       string    `json:"asset"`
+	FiatUnit                    string    `json:"fiatUnit"`
+	Price                       string    `json:"price"`
+	MinSingleTransAmount        string    `json:"minSingleTransAmount"`
+	MaxSingleTransAmount        string    `json:"maxSingleTransAmount"`
+	DynamicMaxSingleTransAmount string    `json:"dynamicMaxSingleTransAmount"`
+	TradableQuantity            string    `json:"tradableQuantity"`
+	SurplusAmount               string    `json:"surplusAmount"`
 }
 
 type DataP2P struct {

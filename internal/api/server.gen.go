@@ -59,6 +59,24 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for QuoteCurrency.
+const (
+	QuoteCurrencyUsdt QuoteCurrency = "usdt"
+	QuoteCurrencyVes  QuoteCurrency = "ves"
+)
+
+// Valid indicates whether the value is a known member of the QuoteCurrency enum.
+func (e QuoteCurrency) Valid() bool {
+	switch e {
+	case QuoteCurrencyUsdt:
+		return true
+	case QuoteCurrencyVes:
+		return true
+	default:
+		return false
+	}
+}
+
 // AllRates defines model for AllRates.
 type AllRates struct {
 	EurBcv     RateEntry `json:"eur_bcv"`
@@ -94,6 +112,25 @@ type HistoryEntry struct {
 	Value      float64   `json:"value"`
 }
 
+// QuoteAverage defines model for QuoteAverage.
+type QuoteAverage struct {
+	Average float64 `json:"average"`
+	Best    float64 `json:"best"`
+	Median  float64 `json:"median"`
+	Spread  float64 `json:"spread"`
+}
+
+// QuoteCurrency defines model for QuoteCurrency.
+type QuoteCurrency string
+
+// QuoteSide defines model for QuoteSide.
+type QuoteSide struct {
+	Average    float64 `json:"average"`
+	Best       float64 `json:"best"`
+	Median     float64 `json:"median"`
+	SampleSize int     `json:"sample_size"`
+}
+
 // RateEntry defines model for RateEntry.
 type RateEntry struct {
 	DataAgeSeconds int        `json:"data_age_seconds"`
@@ -106,6 +143,30 @@ type RateEntry struct {
 type RateHistory struct {
 	Currency Currency       `json:"currency"`
 	Entries  []HistoryEntry `json:"entries"`
+}
+
+// UsdtQuote defines model for UsdtQuote.
+type UsdtQuote struct {
+	Amount    float64       `json:"amount"`
+	Average   QuoteAverage  `json:"average"`
+	Buy       QuoteSide     `json:"buy"`
+	Cached    bool          `json:"cached"`
+	Currency  QuoteCurrency `json:"currency"`
+	FetchedAt time.Time     `json:"fetched_at"`
+	PayType   *string       `json:"pay_type,omitempty"`
+	Sell      QuoteSide     `json:"sell"`
+}
+
+// GetRatesUsdtQuoteParams defines parameters for GetRatesUsdtQuote.
+type GetRatesUsdtQuoteParams struct {
+	// Amount Positive transaction amount in the specified currency (between 0.01 and 1,000,000,000)
+	Amount float64 `form:"amount" json:"amount"`
+
+	// Currency Currency of the requested amount (ves or usdt)
+	Currency QuoteCurrency `form:"currency" json:"currency"`
+
+	// PayType Optional Binance P2P payment method identifier (e.g. PagoMovil, Banesco, Mercantil, BancoDeVenezuela, Provincial, Bancamiga, BankTransfer)
+	PayType *string `form:"payType,omitempty" json:"payType,omitempty"`
 }
 
 // GetRatesCurrencyHistoryParams defines parameters for GetRatesCurrencyHistory.
@@ -125,6 +186,9 @@ type ServerInterface interface {
 
 	// (GET /rates)
 	GetRates(w http.ResponseWriter, r *http.Request)
+	// Get executable Binance P2P USDT/VES quote for a specific amount
+	// (GET /rates/usdt/quote)
+	GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request, params GetRatesUsdtQuoteParams)
 
 	// (GET /rates/{currency})
 	GetRatesCurrency(w http.ResponseWriter, r *http.Request, currency Currency)
@@ -161,6 +225,65 @@ func (siw *ServerInterfaceWrapper) GetRates(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetRates(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetRatesUsdtQuote operation middleware
+func (siw *ServerInterfaceWrapper) GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetRatesUsdtQuoteParams
+
+	// ------------- Required query parameter "amount" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "amount", r.URL.Query(), &params.Amount, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "amount"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "amount", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "currency" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "currency", r.URL.Query(), &params.Currency, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "currency"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "currency", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "payType" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "payType", r.URL.Query(), &params.PayType, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "payType"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "payType", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetRatesUsdtQuote(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -373,6 +496,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/health", wrapper.GetHealth)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/rates", wrapper.GetRates)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/rates/usdt/quote", wrapper.GetRatesUsdtQuote)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/rates/{currency}", wrapper.GetRatesCurrency)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/rates/{currency}/history", wrapper.GetRatesCurrencyHistory)
 

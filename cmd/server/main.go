@@ -17,6 +17,7 @@ import (
 	"github.com/nanezx/ve-xchange-api/internal/handler"
 	"github.com/nanezx/ve-xchange-api/internal/metrics"
 	"github.com/nanezx/ve-xchange-api/internal/provider"
+	"github.com/nanezx/ve-xchange-api/internal/quote"
 	"github.com/nanezx/ve-xchange-api/internal/rates"
 	"github.com/nanezx/ve-xchange-api/internal/state"
 	"github.com/nanezx/ve-xchange-api/internal/worker"
@@ -78,6 +79,8 @@ func main() {
 	// Venezuela is UTC-4 (no DST).
 	utcMinus4 := time.FixedZone("UTC-4", -4*60*60)
 
+	binanceProvider := provider.NewBinanceProvider(client)
+
 	// Add provider to lists
 	providerJobs := []worker.ProviderJob{
 		// BCV publishes the next business day's rate around 5-7 PM UTC-4.
@@ -127,7 +130,7 @@ func main() {
 		},
 		// P2P Binance API
 		{
-			Provider: provider.NewBinanceProvider(client),
+			Provider: binanceProvider,
 			Every:    5 * time.Minute,
 			Apply: func(pr rates.PriceResponse) {
 				state.UpdateBinancePrice(appState, pr)
@@ -207,9 +210,14 @@ func main() {
 		},
 	})
 
+	quoteSvc := quote.NewService(binanceProvider, appState, dbStore, quote.DefaultConfig())
+
 	mux := http.NewServeMux()
 
-	api.HandlerFromMux(handler.NewServerWithStore(appState, dbStore), mux)
+	api.HandlerWithOptions(handler.NewServerWithDeps(appState, dbStore, quoteSvc), api.StdHTTPServerOptions{
+		BaseRouter:       mux,
+		ErrorHandlerFunc: handler.WriteParamError,
+	})
 
 	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "api/openapi.yaml")
@@ -244,6 +252,7 @@ func main() {
 		slog.Error("HTTP shutdown error", "error", err)
 	}
 
+	quoteSvc.Close()
 	workerWg.Wait()
 	taskWg.Wait()
 	slog.Info("shutdown complete")

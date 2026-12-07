@@ -10,6 +10,7 @@ REST API for Venezuelan exchange rates. Fetches BCV (Banco Central de Venezuela)
 | `GET` | `/rates` | All current rates stored in PostgreSQL |
 | `GET` | `/rates/{currency}` | Single current rate stored in PostgreSQL |
 | `GET` | `/rates/{currency}/history` | Historical rates (`?fromDate=YYYY-MM-DD&toDate=YYYY-MM-DD`) |
+| `GET` | `/rates/usdt/quote` | Live executable Binance P2P quote for a specific amount (`?amount=100&currency=usdt&payType=Banesco`) |
 | `GET` | `/docs/` | Interactive Swagger UI |
 | `GET` | `/openapi.yaml` | Raw OpenAPI 3.0 spec |
 
@@ -70,8 +71,15 @@ go tool oapi-codegen --config api/oapi-codegen.yaml api/openapi.yaml
 | `eur_bcv` | [Banco Central de Venezuela](https://bcv.org.ve) | on startup; weekdays from 17:00 UTC-4, retrying every 30 min after failure until 19:00 |
 | `usdt` | Binance P2P API | every 5 minutes |
 
-The rate endpoints only query PostgreSQL. Provider HTTP requests occur in
-background workers and never during a client API request.
+The standard `/rates` endpoints only query PostgreSQL; background workers fetch
+upstream providers on a schedule.
+
+`GET /rates/usdt/quote` queries Binance P2P on-demand for the requested `amount`
+(`currency=ves` or `currency=usdt`, optional `payType` such as `PagoMovil`,
+`Banesco`, `Mercantil`, `BancoDeVenezuela`, `Provincial`, `Bancamiga`, or
+`BankTransfer`). It protects upstream quotas with a bounded 45-second in-memory
+TTL cache, in-flight request coalescing, a per-IP rate limit (10 req/min, burst
+5), and a global upstream rate cap (20 fetches/min).
 
 ## Docker image
 
@@ -91,6 +99,7 @@ internal/
   db/                       — PostgreSQL store + goose migrations
   handler/                  — HTTP handlers (implements ServerInterface)
   provider/                 — BCV HTML scraper & Binance HTTP clients
+  quote/                    — cached, coalesced & rate-limited USDT amount quotes
   rates/                    — PriceResponse type
   state/                    — provider health state
   worker/                   — periodic and business-window fetch loops
