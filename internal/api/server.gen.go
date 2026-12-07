@@ -159,7 +159,7 @@ type UsdtQuote struct {
 
 // GetRatesUsdtQuoteParams defines parameters for GetRatesUsdtQuote.
 type GetRatesUsdtQuoteParams struct {
-	// Amount Positive transaction amount in the specified currency
+	// Amount Positive transaction amount in the specified currency (between 0.01 and 1,000,000,000)
 	Amount float64 `form:"amount" json:"amount"`
 
 	// Currency Currency of the requested amount (ves or usdt)

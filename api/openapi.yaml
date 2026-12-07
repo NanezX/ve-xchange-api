@@ -118,12 +118,12 @@ paths:
         - name: amount
           in: query
           required: true
-          description: "Positive transaction amount in the specified currency"
+          description: "Positive transaction amount in the specified currency (between 0.01 and 1,000,000,000)"
           schema:
             type: number
             format: double
-            minimum: 0
-            exclusiveMinimum: true
+            minimum: 0.01
+            maximum: 1000000000
         - name: currency
           in: query
           required: true
@@ -136,6 +136,9 @@ paths:
           description: "Optional Binance P2P payment method identifier (e.g. PagoMovil, Banesco, Mercantil, BancoDeVenezuela, Provincial, Bancamiga, BankTransfer)"
           schema:
             type: string
+            minLength: 1
+            maxLength: 40
+            pattern: '^[A-Za-z0-9_-]{1,40}$'
             example: Banesco
       responses:
         '200':
@@ -158,6 +161,12 @@ paths:
                 $ref: '#/components/schemas/Error'
         '429':
           description: "Rate limit exceeded; check Retry-After header"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:

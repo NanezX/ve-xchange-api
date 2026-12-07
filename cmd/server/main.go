@@ -214,7 +214,10 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	api.HandlerFromMux(handler.NewServerWithDeps(appState, dbStore, quoteSvc), mux)
+	api.HandlerWithOptions(handler.NewServerWithDeps(appState, dbStore, quoteSvc), api.StdHTTPServerOptions{
+		BaseRouter:       mux,
+		ErrorHandlerFunc: handler.WriteParamError,
+	})
 
 	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "api/openapi.yaml")
@@ -249,6 +252,7 @@ func main() {
 		slog.Error("HTTP shutdown error", "error", err)
 	}
 
+	quoteSvc.Close()
 	workerWg.Wait()
 	taskWg.Wait()
 	slog.Info("shutdown complete")

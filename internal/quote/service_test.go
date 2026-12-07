@@ -210,10 +210,14 @@ func TestService_BoundedCacheEvictsWhenFull(t *testing.T) {
 
 	svc.mu.Lock()
 	size := len(svc.cache)
+	_, stillHasOldest := svc.cache[cacheKey(Input{Amount: 10000, Currency: provider.QuoteCurrencyVES})]
 	svc.mu.Unlock()
 
 	if size > 3 {
 		t.Fatalf("expected bounded cache size <= 3, got %d", size)
+	}
+	if stillHasOldest {
+		t.Fatal("expected oldest entry (10000) to be evicted when cache exceeded capacity")
 	}
 }
 
@@ -308,7 +312,8 @@ func TestService_EnforcesPerIPAndGlobalUpstreamRateLimits(t *testing.T) {
 		t.Fatalf("2nd call for 5.5.5.1 err: %v", err)
 	}
 	_, err = svc.GetQuote(context.Background(), "5.5.5.1", in1)
-	if !errors.As(err, &rlErr) {
+	var rlErr2 *RateLimitError
+	if !errors.As(err, &rlErr2) || rlErr2.RetryAfter <= 0 {
 		t.Fatalf("expected RateLimitError from per-IP limiter, got %v", err)
 	}
 }
@@ -376,5 +381,70 @@ func TestService_SingleflightCallerCancellationDoesNotKillSharedFetch(t *testing
 	close(release)
 	if err := <-errCh2; err != nil {
 		t.Fatalf("expected caller 2 to succeed despite caller 1 cancelling, got %v", err)
+	}
+}
+
+func TestService_AlreadyCancelledContextDoesNotFetch(t *testing.T) {
+	fetcher := &fakeFetcher{
+		fn: func(_ context.Context, _ provider.QuoteRequest) (provider.QuoteResult, error) {
+			return sampleQuoteResult(), nil
+		},
+	}
+	svc := NewService(fetcher, state.NewState(), nil, DefaultConfig())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := svc.GetQuote(ctx, "8.8.8.8", Input{Amount: 50000, Currency: provider.QuoteCurrencyVES})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if fetcher.calls.Load() != 0 {
+		t.Fatalf("expected 0 upstream calls on pre-cancelled context, got %d", fetcher.calls.Load())
+	}
+}
+
+func TestService_RecoversPanicInFetcher(t *testing.T) {
+	fetcher := &fakeFetcher{
+		fn: func(_ context.Context, _ provider.QuoteRequest) (provider.QuoteResult, error) {
+			panic("unexpected nil deref")
+		},
+	}
+	svc := NewService(fetcher, state.NewState(), nil, DefaultConfig())
+	defer svc.Close()
+
+	_, err := svc.GetQuote(context.Background(), "9.9.9.9", Input{Amount: 50000, Currency: provider.QuoteCurrencyVES})
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("expected panic to be recovered as ErrUpstream, got %v", err)
+	}
+}
+
+func TestService_CloseCancelsAndDrainsDetachedFetches(t *testing.T) {
+	started := make(chan struct{})
+	fetcher := &fakeFetcher{
+		fn: func(ctx context.Context, _ provider.QuoteRequest) (provider.QuoteResult, error) {
+			close(started)
+			<-ctx.Done()
+			return provider.QuoteResult{}, ctx.Err()
+		},
+	}
+	svc := NewService(fetcher, state.NewState(), nil, DefaultConfig())
+
+	callerCtx, callerCancel := context.WithCancel(context.Background())
+	go func() {
+		_, _ = svc.GetQuote(callerCtx, "10.0.0.1", Input{Amount: 50000, Currency: provider.QuoteCurrencyVES})
+	}()
+	<-started
+	callerCancel()
+
+	done := make(chan struct{})
+	go func() {
+		svc.Close()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Service.Close did not drain detached fetch promptly")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -117,10 +118,19 @@ func (p *BinanceProvider) FetchQuote(ctx context.Context, req QuoteRequest) (Quo
 	}()
 	wg.Wait()
 
-	if buyErr != nil {
-		return QuoteResult{}, buyErr
-	}
-	if sellErr != nil {
+	if buyErr != nil || sellErr != nil {
+		if ctx.Err() != nil {
+			return QuoteResult{}, ctx.Err()
+		}
+		if buyErr != nil && !errors.Is(buyErr, context.Canceled) {
+			return QuoteResult{}, buyErr
+		}
+		if sellErr != nil && !errors.Is(sellErr, context.Canceled) {
+			return QuoteResult{}, sellErr
+		}
+		if buyErr != nil {
+			return QuoteResult{}, buyErr
+		}
 		return QuoteResult{}, sellErr
 	}
 
@@ -233,6 +243,9 @@ func withRetryContext[T any](ctx context.Context, maxAttempts int, baseDelay tim
 
 func formatTransAmount(ves float64) string {
 	rounded := math.Round(ves*100) / 100
+	if rounded <= 0 {
+		return strconv.FormatFloat(ves, 'f', -1, 64)
+	}
 	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
@@ -248,18 +261,18 @@ func filterQuotePrices(ads []DataP2P, req QuoteRequest) []float64 {
 		if !ok {
 			continue
 		}
-		maxVes, ok := parseFirstPositiveFloat(adv.DynamicMaxSingleTransAmount, adv.MaxSingleTransAmount)
+		maxVes, ok := parsePrimaryOrFallbackPositiveFloat(adv.DynamicMaxSingleTransAmount, adv.MaxSingleTransAmount)
 		if !ok {
 			continue
 		}
-		liquidity, ok := parseFirstPositiveFloat(adv.TradableQuantity, adv.SurplusAmount)
+		liquidity, ok := parsePrimaryOrFallbackPositiveFloat(adv.TradableQuantity, adv.SurplusAmount)
 		if !ok {
 			continue
 		}
 
 		switch req.Currency {
 		case QuoteCurrencyVES:
-			if req.Amount < minVes || req.Amount > maxVes {
+			if req.Amount < minVes || req.Amount > maxVes || liquidity*price < req.Amount {
 				continue
 			}
 		case QuoteCurrencyUSDT:
@@ -275,6 +288,7 @@ func filterQuotePrices(ads []DataP2P, req QuoteRequest) []float64 {
 }
 
 func parsePositiveFloat(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0, false
 	}
@@ -285,13 +299,14 @@ func parsePositiveFloat(raw string) (float64, bool) {
 	return val, true
 }
 
-func parseFirstPositiveFloat(candidates ...string) (float64, bool) {
-	for _, c := range candidates {
-		if val, ok := parsePositiveFloat(c); ok {
-			return val, true
-		}
+// parsePrimaryOrFallbackPositiveFloat uses primary whenever it is non-empty
+// (so an explicit "0" rejects the ad instead of falling back to static limits).
+// It falls back to fallback only when primary is absent/empty.
+func parsePrimaryOrFallbackPositiveFloat(primary, fallback string) (float64, bool) {
+	if strings.TrimSpace(primary) != "" {
+		return parsePositiveFloat(primary)
 	}
-	return 0, false
+	return parsePositiveFloat(fallback)
 }
 
 // summarizeQuoteSide computes Best, Average, Median, and SampleSize over at

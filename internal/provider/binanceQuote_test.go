@@ -291,3 +291,93 @@ func TestFetchQuote_HonorsContextCancellation(t *testing.T) {
 		t.Fatalf("expected no retries after context cancellation, got %d calls", calls.Load())
 	}
 }
+
+func TestFetchQuote_CancelsInFlightRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{}, 2)
+
+	p := NewBinanceProvider(&FakeHTTPDoer{
+		DoFunc: func(req *http.Request) (string, error) {
+			started <- struct{}{}
+			<-req.Context().Done()
+			return "", req.Context().Err()
+		},
+	})
+	p.retryBaseDelay = 0
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := p.FetchQuote(ctx, QuoteRequest{
+			Amount:   100000,
+			Currency: QuoteCurrencyVES,
+		})
+		errCh <- err
+	}()
+
+	<-started
+	cancel()
+
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on in-flight cancel, got %v", err)
+	}
+}
+
+func TestFetchQuote_SellErrorNotMaskedBySiblingCancel(t *testing.T) {
+	sellBoom := errors.New("sell upstream 500")
+	p := NewBinanceProvider(&FakeHTTPDoer{
+		DoFunc: func(req *http.Request) (string, error) {
+			var body BodyRequestP2P
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			if body.TradeType == TypeSell {
+				return "", sellBoom
+			}
+			// BUY waits until sibling cancel fires
+			<-req.Context().Done()
+			return "", req.Context().Err()
+		},
+	})
+	p.retryBaseDelay = 0
+
+	_, err := p.FetchQuote(context.Background(), QuoteRequest{
+		Amount:   100000,
+		Currency: QuoteCurrencyVES,
+	})
+	if !errors.Is(err, sellBoom) {
+		t.Fatalf("expected sell upstream error, got %v", err)
+	}
+}
+
+func TestFetchQuote_RejectsExplicitZeroDynamicMaxOrTradable(t *testing.T) {
+	resp := JsonResponseP2P{
+		Success: true,
+		Data: []DataP2P{
+			// Explicit "0" dynamicMax must NOT fall back to static max=500000:
+			makeQuoteAd("1090.0", "50000", "500000", "0", "500", "500"),
+			// Explicit "0" tradable must NOT fall back to surplus=500:
+			makeQuoteAd("1091.0", "50000", "500000", "500000", "0", "500"),
+			// Insufficient liquidity for 100000 VES (50 USDT * 1092 = 54600 < 100000):
+			makeQuoteAd("1092.0", "50000", "500000", "", "50", "50"),
+			// Only valid ad:
+			makeQuoteAd("1095.0", "50000", "500000", "500000", "500", "500"),
+		},
+	}
+	respBytes, _ := json.Marshal(resp)
+	respStr := string(respBytes)
+
+	p := NewBinanceProvider(&FakeHTTPDoer{
+		StatusCode: 200,
+		DoFunc:     func(_ *http.Request) (string, error) { return respStr, nil },
+	})
+	p.retryBaseDelay = 0
+
+	res, err := p.FetchQuote(context.Background(), QuoteRequest{
+		Amount:   100000,
+		Currency: QuoteCurrencyVES,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Buy.SampleSize != 1 || res.Buy.Best != 1095.0 {
+		t.Fatalf("expected only ad at 1095.0 to survive, got %+v", res.Buy)
+	}
+}

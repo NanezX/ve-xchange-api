@@ -85,8 +85,14 @@ func TestGetRatesUsdtQuote_ValidationErrors(t *testing.T) {
 		query string
 	}{
 		{"zero amount", "amount=0&currency=ves"},
+		{"sub-cent amount", "amount=0.004&currency=ves"},
 		{"negative amount", "amount=-50&currency=ves"},
 		{"amount exceeds max", "amount=1000000001&currency=ves"},
+		{"amount NaN", "amount=NaN&currency=ves"},
+		{"amount Inf", "amount=Inf&currency=ves"},
+		{"amount non-numeric", "amount=abc&currency=ves"},
+		{"missing amount", "currency=ves"},
+		{"missing currency", "amount=100"},
 		{"invalid currency", "amount=100&currency=btc"},
 		{"invalid payType chars", "amount=100&currency=usdt&payType=bad%3Bvalue!"},
 		{"invalid payType symbol", "amount=100&currency=usdt&payType=bad$value"},
@@ -105,6 +111,13 @@ func TestGetRatesUsdtQuote_ValidationErrors(t *testing.T) {
 
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("expected 400, got %d (%s)", w.Code, w.Body.String())
+			}
+			if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+				t.Fatalf("expected JSON error response, got Content-Type=%q", ct)
+			}
+			var errResp api.Error
+			if err := json.NewDecoder(w.Body).Decode(&errResp); err != nil || errResp.Error == "" {
+				t.Fatalf("expected JSON api.Error payload, decode err=%v resp=%+v", err, errResp)
 			}
 			if svc.called != 0 {
 				t.Fatalf("expected quote service not to be called on invalid input, got %d calls", svc.called)
@@ -190,8 +203,9 @@ func TestGetRatesUsdtQuote_ExtractsClientIPFromXForwardedFor(t *testing.T) {
 	srv := NewServerWithDeps(state.NewState(), &mockStore{}, svc)
 	mux := mountMux(t, srv)
 
+	// Behind loopback proxy: rightmost non-private IP in XFF is trusted (ignores spoofed leftmost IP)
 	req := httptest.NewRequest(http.MethodGet, "/rates/usdt/quote?amount=50&currency=usdt", nil)
-	req.Header.Set("X-Forwarded-For", "203.0.113.5, 10.0.0.1")
+	req.Header.Set("X-Forwarded-For", "198.51.100.99, 203.0.113.5, 10.0.0.1")
 	req.RemoteAddr = "127.0.0.1:12345"
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
@@ -200,16 +214,42 @@ func TestGetRatesUsdtQuote_ExtractsClientIPFromXForwardedFor(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	if svc.lastIP != "203.0.113.5" {
-		t.Fatalf("expected clientIP=203.0.113.5, got %q", svc.lastIP)
+		t.Fatalf("expected rightmost public clientIP=203.0.113.5, got %q", svc.lastIP)
 	}
 
-	// Fallback to RemoteAddr host without port
-	req2 := httptest.NewRequest(http.MethodGet, "/rates/usdt/quote?amount=50&currency=usdt", nil)
-	req2.RemoteAddr = "198.51.100.9:43210"
-	w2 := httptest.NewRecorder()
-	mux.ServeHTTP(w2, req2)
+	// Direct public connection: ignore spoofed X-Forwarded-For completely
+	reqDirect := httptest.NewRequest(http.MethodGet, "/rates/usdt/quote?amount=50&currency=usdt", nil)
+	reqDirect.Header.Set("X-Forwarded-For", "203.0.113.77")
+	reqDirect.RemoteAddr = "198.51.100.9:43210"
+	wDirect := httptest.NewRecorder()
+	mux.ServeHTTP(wDirect, reqDirect)
 
 	if svc.lastIP != "198.51.100.9" {
-		t.Fatalf("expected fallback clientIP=198.51.100.9, got %q", svc.lastIP)
+		t.Fatalf("expected direct RemoteAddr 198.51.100.9 (XFF ignored), got %q", svc.lastIP)
+	}
+
+	// Behind proxy with garbage XFF -> falls back to proxy RemoteAddr instead of storing garbage key
+	reqBadXFF := httptest.NewRequest(http.MethodGet, "/rates/usdt/quote?amount=50&currency=usdt", nil)
+	reqBadXFF.Header.Set("X-Forwarded-For", "not-an-ip-at-all")
+	reqBadXFF.RemoteAddr = "127.0.0.1:12345"
+	wBadXFF := httptest.NewRecorder()
+	mux.ServeHTTP(wBadXFF, reqBadXFF)
+
+	if svc.lastIP != "127.0.0.1" {
+		t.Fatalf("expected fallback to 127.0.0.1 on invalid XFF, got %q", svc.lastIP)
+	}
+}
+
+func TestGetRatesUsdtQuote_ClientCanceledNot502(t *testing.T) {
+	svc := &mockQuoteService{err: context.Canceled}
+	srv := NewServerWithDeps(state.NewState(), &mockStore{}, svc)
+	mux := mountMux(t, srv)
+
+	req := httptest.NewRequest(http.MethodGet, "/rates/usdt/quote?amount=100&currency=ves", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+
+	if w.Code != statusClientGone {
+		t.Fatalf("expected %d on client cancel, got %d", statusClientGone, w.Code)
 	}
 }

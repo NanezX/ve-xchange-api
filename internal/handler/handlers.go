@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,7 +28,9 @@ import (
 const (
 	stalenessBcv     = 26 * time.Hour
 	stalenessBinance = 15 * time.Minute
+	minQuoteAmount   = 0.01
 	maxQuoteAmount   = 1_000_000_000
+	statusClientGone = 499
 )
 
 var validPayTypeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
@@ -60,6 +63,15 @@ func NewServerWithStore(appState *state.State, store db.Store) Server {
 // on-demand Binance P2P quote service.
 func NewServerWithDeps(appState *state.State, store db.Store, quoteSvc QuoteService) Server {
 	return Server{appState: appState, store: store, quoteSvc: quoteSvc, now: time.Now}
+}
+
+// WriteParamError formats oapi-codegen parameter binding errors as JSON api.Error
+// responses matching the OpenAPI 400 schema.
+func WriteParamError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.URL.Path == "/rates/usdt/quote" {
+		metrics.QuoteRequestsTotal.WithLabelValues("invalid").Inc()
+	}
+	writeJSON(w, http.StatusBadRequest, api.Error{Error: err.Error()})
 }
 
 func (h Server) GetRates(w http.ResponseWriter, r *http.Request) {
@@ -249,9 +261,9 @@ func (h Server) GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 
-	if math.IsNaN(params.Amount) || math.IsInf(params.Amount, 0) || params.Amount <= 0 || params.Amount > maxQuoteAmount {
+	if math.IsNaN(params.Amount) || math.IsInf(params.Amount, 0) || params.Amount < minQuoteAmount || params.Amount > maxQuoteAmount {
 		metrics.QuoteRequestsTotal.WithLabelValues("invalid").Inc()
-		writeJSON(w, http.StatusBadRequest, api.Error{Error: "invalid amount: must be greater than 0 and at most 1000000000"})
+		writeJSON(w, http.StatusBadRequest, api.Error{Error: "invalid amount: must be between 0.01 and 1000000000"})
 		return
 	}
 
@@ -297,6 +309,9 @@ func (h Server) GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request, params
 		case errors.Is(err, quote.ErrReferenceUnavailable):
 			metrics.QuoteRequestsTotal.WithLabelValues("unavailable").Inc()
 			writeJSON(w, http.StatusServiceUnavailable, api.Error{Error: "reference USDT rate unavailable"})
+		case errors.Is(err, context.Canceled) || r.Context().Err() != nil:
+			metrics.QuoteRequestsTotal.WithLabelValues("canceled").Inc()
+			writeJSON(w, statusClientGone, api.Error{Error: "request canceled"})
 		default:
 			metrics.QuoteRequestsTotal.WithLabelValues("upstream_error").Inc()
 			writeJSON(w, http.StatusBadGateway, api.Error{Error: "failed to fetch live Binance P2P quote"})
@@ -337,17 +352,55 @@ func (h Server) GetRatesUsdtQuote(w http.ResponseWriter, r *http.Request, params
 	})
 }
 
+// extractClientIP returns a canonicalized IP address for rate limiting.
+// X-Forwarded-For is only consulted when RemoteAddr is a loopback or private
+// proxy address, taking the rightmost valid non-private IP to prevent trivial
+// leftmost header spoofing.
 func extractClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := strings.TrimSpace(first); ip != "" {
-			return ip
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteHost); err == nil && host != "" {
+		remoteHost = host
+	}
+
+	remoteAddr, remoteValid := parseIPAddr(remoteHost)
+	if remoteValid && isTrustedProxyAddr(remoteAddr) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			var fallbackPrivate netip.Addr
+			for i := len(parts) - 1; i >= 0; i-- {
+				addr, ok := parseIPAddr(strings.TrimSpace(parts[i]))
+				if !ok {
+					continue
+				}
+				if !isTrustedProxyAddr(addr) {
+					return addr.String()
+				}
+				if !fallbackPrivate.IsValid() {
+					fallbackPrivate = addr
+				}
+			}
+			if fallbackPrivate.IsValid() {
+				return fallbackPrivate.String()
+			}
 		}
 	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
+
+	if remoteValid {
+		return remoteAddr.String()
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return "unknown"
+}
+
+func parseIPAddr(raw string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedProxyAddr(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

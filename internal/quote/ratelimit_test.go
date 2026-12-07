@@ -72,3 +72,33 @@ func TestPerIPLimiter_EvictsStaleBuckets(t *testing.T) {
 		t.Fatalf("expected 2 active buckets, got %d", count)
 	}
 }
+
+func TestPerIPLimiter_HardCapUsesOverflowBucket(t *testing.T) {
+	current := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	lim := newIPRateLimiter(6, 1, func() time.Time { return current })
+	lim.maxBuckets = 3
+
+	// Fill 3 distinct buckets
+	for _, ip := range []string{"1.1.1.1", "1.1.1.2", "1.1.1.3"} {
+		if ok, _ := lim.allow(ip); !ok {
+			t.Fatalf("expected %s allowed", ip)
+		}
+	}
+
+	// 4th distinct IP uses shared overflow bucket (allowed once, burst=1)
+	if ok, _ := lim.allow("1.1.1.4"); !ok {
+		t.Fatal("expected first overflow IP allowed")
+	}
+	// 5th distinct IP hits the same exhausted overflow bucket -> blocked
+	if ok, retry := lim.allow("1.1.1.5"); ok || retry <= 0 {
+		t.Fatalf("expected second overflow IP blocked via shared overflow bucket, got ok=%v retry=%v", ok, retry)
+	}
+
+	lim.mu.Lock()
+	size := len(lim.buckets)
+	lim.mu.Unlock()
+	// Strict upper bound: maxBuckets + 1 overflow bucket
+	if size > lim.maxBuckets+1 {
+		t.Fatalf("expected map size <= %d, got %d", lim.maxBuckets+1, size)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -94,10 +95,15 @@ type Service struct {
 	store    db.Store
 	cfg      Config
 
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	wg         sync.WaitGroup
+
 	now      func() time.Time
 	ipLim    *ipRateLimiter
 	upLim    *globalRateLimiter
 	mu       sync.Mutex
+	closed   bool
 	cache    map[string]cacheEntry
 	inflight map[string]*inflightCall
 }
@@ -111,18 +117,31 @@ func NewService(fetcher Fetcher, appState *state.State, store db.Store, cfg Conf
 		cfg.FetchTimeout = DefaultConfig().FetchTimeout
 	}
 
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	nowFn := time.Now
 	return &Service{
-		fetcher:  fetcher,
-		appState: appState,
-		store:    store,
-		cfg:      cfg,
-		now:      nowFn,
-		ipLim:    newIPRateLimiter(cfg.PerIPPerMinute, cfg.PerIPBurst, nowFn),
-		upLim:    newGlobalRateLimiter(cfg.GlobalUpstreamPerMinute, cfg.GlobalUpstreamBurst, nowFn),
-		cache:    make(map[string]cacheEntry),
-		inflight: make(map[string]*inflightCall),
+		fetcher:    fetcher,
+		appState:   appState,
+		store:      store,
+		cfg:        cfg,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		now:        nowFn,
+		ipLim:      newIPRateLimiter(cfg.PerIPPerMinute, cfg.PerIPBurst, nowFn),
+		upLim:      newGlobalRateLimiter(cfg.GlobalUpstreamPerMinute, cfg.GlobalUpstreamBurst, nowFn),
+		cache:      make(map[string]cacheEntry),
+		inflight:   make(map[string]*inflightCall),
 	}
+}
+
+// Close cancels all in-flight detached quote fetches and waits for them to exit.
+// Call during graceful server shutdown before closing the database store.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.baseCancel()
+	s.wg.Wait()
 }
 
 // setNowFunc overrides the internal clock for deterministic tests.
@@ -135,6 +154,10 @@ func (s *Service) setNowFunc(fn func() time.Time) {
 // GetQuote returns an executable quote for in, enforcing per-IP rate limiting,
 // serving fresh cached results when available, and coalescing concurrent misses.
 func (s *Service) GetQuote(ctx context.Context, clientIP string, in Input) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
 	if ok, retry := s.ipLim.allow(clientIP); !ok {
 		return Result{}, &RateLimitError{RetryAfter: retry}
 	}
@@ -157,9 +180,15 @@ func (s *Service) GetQuote(ctx context.Context, clientIP string, in Input) (Resu
 		return waitInflight(ctx, existing)
 	}
 
+	if s.closed {
+		s.mu.Unlock()
+		return Result{}, context.Canceled
+	}
+
 	// Reserve a singleflight slot while checking reference rates and upstream quota.
 	call := &inflightCall{done: make(chan struct{})}
 	s.inflight[key] = call
+	s.wg.Add(1)
 	s.mu.Unlock()
 
 	go s.executeFetch(key, in, call)
@@ -177,13 +206,17 @@ func waitInflight(ctx context.Context, call *inflightCall) (Result, error) {
 
 func (s *Service) executeFetch(key string, in Input, call *inflightCall) {
 	defer func() {
+		if r := recover(); r != nil {
+			call.err = fmt.Errorf("%w: panic: %v", ErrUpstream, r)
+		}
 		s.mu.Lock()
 		delete(s.inflight, key)
 		s.mu.Unlock()
 		close(call.done)
+		s.wg.Done()
 	}()
 
-	fetchCtx, cancel := context.WithTimeout(context.Background(), s.cfg.FetchTimeout)
+	fetchCtx, cancel := context.WithTimeout(s.baseCtx, s.cfg.FetchTimeout)
 	defer cancel()
 
 	req := provider.QuoteRequest{
@@ -306,5 +339,5 @@ func (s *Service) resolveReferenceRates(ctx context.Context) (float64, float64, 
 }
 
 func cacheKey(in Input) string {
-	return fmt.Sprintf("%s:%.2f:%s", in.Currency, in.Amount, in.PayType)
+	return fmt.Sprintf("%s:%s:%s", in.Currency, strconv.FormatFloat(in.Amount, 'f', -1, 64), in.PayType)
 }

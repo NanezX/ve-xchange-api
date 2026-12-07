@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	defaultIPSweepEvery = 100
-	defaultIPIdleTTL    = 10 * time.Minute
-	maxIPBucketsSoftCap = 2000
+	defaultIPSweepEvery     = 100
+	defaultIPIdleTTL        = 10 * time.Minute
+	defaultIPMaxBuckets     = 2000
+	defaultIPSweepMinGap    = time.Minute
+	overflowBucketIPKeyName = "__overflow__"
 )
 
 type tokenBucket struct {
@@ -77,24 +79,29 @@ func (g *globalRateLimiter) allow() (bool, time.Duration) {
 }
 
 type ipRateLimiter struct {
-	mu         sync.Mutex
-	ratePerMin float64
-	burst      int
-	now        func() time.Time
-	buckets    map[string]*tokenBucket
-	calls      int
-	sweepEvery int
-	idleTTL    time.Duration
+	mu          sync.Mutex
+	ratePerMin  float64
+	burst       int
+	now         func() time.Time
+	buckets     map[string]*tokenBucket
+	calls       int
+	sweepEvery  int
+	idleTTL     time.Duration
+	maxBuckets  int
+	sweepMinGap time.Duration
+	lastSweep   time.Time
 }
 
 func newIPRateLimiter(ratePerMin float64, burst int, now func() time.Time) *ipRateLimiter {
 	return &ipRateLimiter{
-		ratePerMin: ratePerMin,
-		burst:      burst,
-		now:        now,
-		buckets:    make(map[string]*tokenBucket),
-		sweepEvery: defaultIPSweepEvery,
-		idleTTL:    defaultIPIdleTTL,
+		ratePerMin:  ratePerMin,
+		burst:       burst,
+		now:         now,
+		buckets:     make(map[string]*tokenBucket),
+		sweepEvery:  defaultIPSweepEvery,
+		idleTTL:     defaultIPIdleTTL,
+		maxBuckets:  defaultIPMaxBuckets,
+		sweepMinGap: defaultIPSweepMinGap,
 	}
 }
 
@@ -108,12 +115,27 @@ func (l *ipRateLimiter) allow(ip string) (bool, time.Duration) {
 
 	now := l.now()
 	l.calls++
-	if l.sweepEvery > 0 && (l.calls%l.sweepEvery == 0 || len(l.buckets) > maxIPBucketsSoftCap) {
+	if l.sweepEvery > 0 && l.calls%l.sweepEvery == 0 && (l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.sweepMinGap) {
 		l.evictStaleLocked(now)
 	}
 
 	tb, ok := l.buckets[ip]
 	if !ok {
+		if l.maxBuckets > 0 && len(l.buckets) >= l.maxBuckets {
+			if l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.sweepMinGap {
+				l.evictStaleLocked(now)
+			}
+		}
+		if l.maxBuckets > 0 && len(l.buckets) >= l.maxBuckets {
+			// Hard cap reached: route overflow IPs into a shared O(1) bucket so
+			// map size stays strictly bounded and per-request cost stays O(1).
+			tb, ok = l.buckets[overflowBucketIPKeyName]
+			if !ok {
+				tb = newTokenBucket(l.ratePerMin, l.burst, now)
+				l.buckets[overflowBucketIPKeyName] = tb
+			}
+			return tb.take(now)
+		}
 		tb = newTokenBucket(l.ratePerMin, l.burst, now)
 		l.buckets[ip] = tb
 	}
@@ -122,6 +144,7 @@ func (l *ipRateLimiter) allow(ip string) (bool, time.Duration) {
 }
 
 func (l *ipRateLimiter) evictStaleLocked(now time.Time) {
+	l.lastSweep = now
 	for ip, tb := range l.buckets {
 		if now.Sub(tb.lastSeen) > l.idleTTL {
 			delete(l.buckets, ip)
